@@ -9,6 +9,8 @@ Yurtta GSBWIFI ağına bağlanıyorsunuz ama `wifi.gsb.gov.tr` açılmıyorsa ya
 - Sorun laptopta değilse ayarlarınızla oynamaya devam etmez, bunu size söyler.
 - Kalıcı ayar değişikliklerinin çoğunu `2` yazarak geri alabilirsiniz.
 
+Elle çözüm ve sorunun nedeni: [GSB WiFi giriş sayfası açılmıyor, çözüm sayfası](https://enesardabaydas.dev/Engineering-Projects/GSB-WiFi-Giris-Sayfasi-Acilmiyor)
+
 ## Hangi sorunlar için
 
 - GSB WiFi bağlanıyor ama internet yok
@@ -60,5 +62,5 @@ Yaptıklarını masaüstündeki `gsbwifi-rapor.txt` dosyasına yazar. Raporda ö
 
 - Resmi bir araç değildir, GSB ile ilgisi yoktur.
 - Şifre istemez ve veri toplamaz. İnternetin çalışıp çalışmadığını anlamak için sadece Microsoft'un test adresine bakar. Kodun tamamı `.bat` dosyasının içindedir, çalıştırmadan önce okuyabilirsiniz.
-- Benim laptopumda sorunu ilk sürümdeki rastgele MAC adresi adımı çözdü. Bu sürüm her değişiklikte Windows üzerinde sahte ağ komutlarıyla test edilir. Gerçek bir yurt ağında henüz denenmedi, her laptopta işe yarayacağının garantisi yoktur.
+- İlk sürümü kendi laptopumda, gerçek yurt ağında denedim ve sorunu rastgele MAC adresi adımı çözdü. Güncel sürüm Windows üzerinde sahte ağ komutlarıyla test edilir, gerçek yurt ağında henüz denenmedi. Her laptopta işe yarayacağının garantisi yoktur.
 - Kod yapay zeka yardımıyla yazıldı.
