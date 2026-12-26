@@ -1,0 +1,32 @@
+name: Windows testi
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-2022, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kullanilan komutlar Windows'ta var mi
+        shell: powershell
+        run: |
+          $e = $null
+          [void][Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText("$PWD\GSB-WiFi-Onar.bat"), [ref]$null, [ref]$e)
+          if ($e.Count) { $e; exit 1 }
+          Get-Command Get-NetAdapter, Get-NetAdapterBinding, Get-NetAdapterAdvancedProperty, Set-NetAdapterAdvancedProperty, Get-NetNeighbor, Get-NetRoute, Get-NetIPInterface, Resolve-DnsName, Get-DnsClientNrptRule, Add-DnsClientNrptRule, Remove-DnsClientNrptRule, Get-DnsClientServerAddress, Set-DnsClientServerAddress, Clear-DnsClientCache, Get-NetConnectionProfile -ErrorAction Stop | Select-Object Name, Version
+      - name: Dosya gercekten aciliyor mu
+        shell: cmd
+        run: |
+          (echo x& echo.& echo.) | GSB-WiFi-Onar.bat > cikti.txt 2>&1
+          type cikti.txt
+          findstr /C:"ONARMA" cikti.txt
+      - name: Ariza simulasyonlari
+        shell: powershell
+        run: |
+          $bad = 0
+          foreach ($a in 'noprofile','dns','vpn','bind','mac','macoff','band','coal','portal','none') { powershell -NoProfile -ExecutionPolicy Bypass -File tests\simulasyon.ps1 $a 1; if ($LASTEXITCODE) { $bad++ } }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\simulasyon.ps1 none 3; if ($LASTEXITCODE) { $bad++ }
+          exit $bad

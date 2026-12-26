@@ -10,7 +10,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Expression ([IO.F
 pause
 exit /b
 #>
-# GSB WiFi onarma aracı, sürüm 2
+# GSB WiFi onarma aracı, sürüm 3
 # Şifre istemez, veri toplamaz. Sadece bağlantıyı denemek için Microsoft'un test adresine bakar.
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 $ErrorActionPreference = 'SilentlyContinue'
@@ -21,7 +21,7 @@ $store = Join-Path $env:ProgramData 'GSB-WiFi-Onar'
 $saveFile = Join-Path $store 'yedek.json'
 $hosts = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 $inet = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-Set-Content $log "GSB WiFi raporu, sürüm 2, $(Get-Date -Format 'yyyy-MM-dd HH:mm')" -Encoding UTF8
+Set-Content $log "GSB WiFi raporu, sürüm 3, $(Get-Date -Format 'yyyy-MM-dd HH:mm')" -Encoding UTF8
 function Say($t) { Write-Host $t; Add-Content $log $t -Encoding UTF8 }
 
 # ---------- Yedek ----------
@@ -80,7 +80,11 @@ function Check {
   foreach ($i in 1..3) {
     foreach ($s in $servers) {
       $a = Resolve-DnsName -Name $site -Type A -Server $s -DnsOnly -NoHostsFile -QuickTimeout | Where-Object { $_.IPAddress } | Select-Object -First 1
-      if ($a) { if (PortOpen "$($a.IPAddress)") { return 'ok' } else { return 'portal' } }
+      if ($a) {
+        if (-not (PortOpen "$($a.IPAddress)")) { return 'portal' }
+        # Sunucu cevap verse de hosts ya da NRPT kuralı tarayıcıyı başka yere yollayabilir
+        if (Resolve-DnsName -Name $site -Type A | Where-Object { $_.IPAddress }) { return 'ok' } else { return 'sys' }
+      }
     }
     Start-Sleep 1
   }
@@ -94,6 +98,7 @@ $why = @{
   ip     = 'Ağa bağlanıldı ama ağ bir IP adresi vermedi.'
   arp    = 'IP adresi alındı ama gateway cevap vermiyor.'
   dns    = 'Gateway cevap veriyor ama DNS sunucusu giriş sayfasını bulamıyor.'
+  sys    = 'DNS sunucusu cevap veriyor ama Windows içindeki bir ayar bu cevabı engelliyor.'
   portal = 'Giriş sayfasının adresi bulundu ama sayfa cevap vermiyor.'
   ok     = 'Giriş sayfası cevap veriyor.'
   net    = 'İnternet çalışıyor.'
@@ -103,6 +108,14 @@ function Works {
   Say "  Durum: $($why[$script:last])"
   return ($script:last -eq 'ok' -or $script:last -eq 'net')
 }
+# Akşam yoğunluğunda giriş sunucusu geç cevap verir. Ayar değiştirmek yerine beklenir.
+function Wait-Portal {
+  if ($script:last -ne 'portal') { return $false }
+  Say '  Laptopunuz ağa ulaşıyor ama giriş sunucusu cevap vermiyor. Yoğunluk olabilir, 3 dakika boyunca tekrar deneniyor.'
+  foreach ($i in 1..12) { Start-Sleep 12; $script:last = Check; if ($script:last -eq 'ok' -or $script:last -eq 'net') { return $true } }
+  return $false
+}
+function Get-BlockingNrpt { @(Get-DnsClientNrptRule | Where-Object { @($_.Namespace) -contains '.' -or "$($_.Namespace)" -match 'gsb\.gov\.tr' }) }
 function Done($what) {
   Say ''
   Say "DÜZELDİ: $what"
@@ -148,19 +161,40 @@ Write-Host '1 = Onar. Bağlantının nerede koptuğuna bakar, çözümleri sıra
 Write-Host '    Proxy, DNS, IP, VPN, DPI araçları, Wi-Fi sürücü ayarları ve MAC adresi değişebilir.'
 Write-Host '    Bu sırada Wi-Fi birkaç kez kopar. En fazla 5-6 dakika sürer.'
 Write-Host '2 = Bu aracın değiştirdiği ayarları geri al'
+Write-Host '3 = Sadece teşhis et, hiçbir ayarı değiştirme'
 Write-Host 'Başka bir tuş = Hiçbir şey yapmadan çık'
 Write-Host ''
 $choice = "$(Read-Host 'Seçiminiz')".Trim()
-if ($choice -ne '1' -and $choice -ne '2') { Write-Host 'Hiçbir şey değiştirilmedi.'; return }
+if ($choice -notin '1', '2', '3') { Write-Host 'Hiçbir şey değiştirilmedi.'; return }
 
-foreach ($s in 'WlanSvc', 'Dhcp', 'Dnscache') { if ((Get-Service $s).Status -ne 'Running') { Say "Kapalı olan Windows servisi başlatıldı: $s"; Start-Service $s } }
+foreach ($s in 'WlanSvc', 'Dhcp', 'Dnscache') {
+  if ((Get-Service $s).Status -eq 'Running') { continue }
+  if ($choice -eq '3') { Say "Bu Windows servisi kapalı: $s" } else { Say "Kapalı olan Windows servisi başlatıldı: $s"; Start-Service $s }
+}
 $card = Get-NetAdapter -Physical | Where-Object { $_.NdisPhysicalMedium -eq 9 -or $_.Name -eq 'Wi-Fi' } | Select-Object -First 1
 if (-not $card) { Say 'Wi-Fi kartı bulunamadı. Sürücüsü silinmiş ya da kart kapatılmış olabilir. Laptop üreticisinin sitesinden Wi-Fi sürücüsünü kurun.'; return }
 $wifi = $card.Name
+if ($card.Status -eq 'Disabled' -and $choice -eq '3') { Say 'Wi-Fi kartı kapalı. Dosyayı tekrar açıp 1 yazarsanız açılır.'; return }
 if ($card.Status -eq 'Disabled') { Say 'Wi-Fi kartı kapalıydı, açıldı.'; Enable-NetAdapter -Name $wifi -Confirm:$false; Start-Sleep 8 }
 $net = Get-Ssid
 if ("$net" -notmatch 'GSB|KYK') { $net = 'GSBWIFI' }
 $script:stopped = @()
+$tools = 'goodbyedpi|zapret|winws|byedpi|ciadpi|splitwire|CloudflareWARP|Speedify|Proton ?VPN|Windscribe|WireGuardTunnel|OpenVPN|NordVPN|Surfshark|ExpressVPN|Mullvad|AdGuard'
+
+# ---------- Teşhis ----------
+if ($choice -eq '3') {
+  Say "Ağ: $net"
+  Works | Out-Null
+  $p = Get-ItemProperty $inet
+  if ($p.ProxyEnable -eq 1 -or $p.AutoConfigURL) { Say '- Proxy açık.' }
+  if (Get-Content $hosts | Where-Object { $_ -match '^\s*[^#\s]\S*\s.*gsb\.gov\.tr' }) { Say '- hosts dosyasında GSB adresi için elle yazılmış satır var.' }
+  if ((Get-BlockingNrpt).Count) { Say '- VPN programından kalmış olabilecek bir DNS kuralı (NRPT) var.' }
+  if ("$((Get-NetIPInterface -InterfaceAlias $wifi -AddressFamily IPv4).Dhcp)" -eq 'Disabled') { Say '- IP adresi elle yazılmış.' }
+  if ("$((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($card.InterfaceGuid)").NameServer)") { Say '- DNS adresi elle yazılmış.' }
+  foreach ($x in Get-CimInstance Win32_Service | Where-Object { $_.State -eq 'Running' -and "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $tools }) { Say "- Çalışan VPN ya da DPI aracı: $($x.Name)" }
+  Say 'Teşhis bitti, hiçbir ayar değiştirilmedi. Onarmak için dosyayı tekrar açıp 1 yazın.'
+  return
+}
 
 # ---------- Geri alma ----------
 if ($choice -eq '2') {
@@ -170,9 +204,10 @@ if ($choice -eq '2') {
   if ($save.ContainsKey('proxyScript')) { Set-ItemProperty $inet AutoConfigURL "$($save['proxyScript'])"; Say 'Proxy kurulum betiği geri alındı.' }
   if ($save.ContainsKey('dns')) { Set-DnsClientServerAddress -InterfaceAlias $wifi -ServerAddresses @($save['dns']); Say 'DNS ayarı geri alındı.' }
   if ($save.ContainsKey('hosts')) { Add-Content $hosts (@($save['hosts']) -join "`r`n"); Say 'hosts dosyasındaki satırlar geri kondu.' }
+  foreach ($x in @($save['nrpt'])) { if ($x) { Add-DnsClientNrptRule -Namespace @($x.ns -split ',') -NameServers @($x.servers -split ',') | Out-Null; Say 'DNS kuralı (NRPT) geri kondu.' } }
   foreach ($k in @($save.Keys | Where-Object { $_ -like 'adv:*' })) { Set-NetAdapterAdvancedProperty -Name $wifi -RegistryKeyword $k.Substring(4) -RegistryValue $save[$k]; Say "Wi-Fi kartı ayarı geri alındı: $($k.Substring(4))" }
   foreach ($c in @($save['bindings'])) { if ($c) { Enable-NetAdapterBinding -Name $wifi -ComponentID $c; Say "Sürücü geri açıldı: $c" } }
-  if ($save.ContainsKey('mac')) { $x = Export-Net; if ($x -and (Import-Net (Set-Random $x 'false'))) { Say 'Rastgele MAC adresi kapatıldı.' } }
+  if ($save.ContainsKey('mac')) { $x = Export-Net; if ($x -and (Import-Net (Set-Random $x "$($save['mac'])"))) { Say 'MAC adresi ayarı geri alındı.' } }
   Remove-Item $saveFile
   Say 'Geri alma bitti. Durdurulan VPN ve DPI araçları için bilgisayarı yeniden başlatın.'
   return
@@ -192,6 +227,12 @@ if ($lines.Count) {
 $px = Get-ItemProperty $inet
 if ($px.ProxyEnable -eq 1) { Keep 'proxyEnable' 1; Set-ItemProperty $inet ProxyEnable 0; Say "  Proxy açıktı, kapatıldı: $($px.ProxyServer)" }
 if ($px.AutoConfigURL) { Keep 'proxyScript' $px.AutoConfigURL; Remove-ItemProperty $inet AutoConfigURL; Say '  Proxy kurulum betiği vardı, kapatıldı.' }
+$nrpt = Get-BlockingNrpt
+if ($nrpt.Count) {
+  Keep 'nrpt' @($nrpt | ForEach-Object { @{ ns = "$(@($_.Namespace) -join ',')"; servers = "$(@($_.NameServers) -join ',')" } })
+  foreach ($x in $nrpt) { Remove-DnsClientNrptRule -Name $x.Name -Force }
+  Say '  VPN programından kalmış olabilecek DNS kuralı (NRPT) kaldırıldı.'
+}
 $original = Export-Net
 if (-not $original) {
   Say "  Bilgisayarda kayıtlı $net ağı yoktu, eklendi."
@@ -219,7 +260,7 @@ if (Works) { Done 'IP ve DNS ayarını otomatiğe almak yetti.'; return }
 
 Say '3/8 VPN ve DPI araçları geçici olarak durduruluyor'
 foreach ($p in Get-Process goodbyedpi, winws, winws2, ciadpi) { Say "  Kapatıldı: $($p.Name)"; Stop-Process -Id $p.Id -Force }
-foreach ($s in Get-CimInstance Win32_Service | Where-Object { $_.State -eq 'Running' -and "$($_.Name) $($_.DisplayName) $($_.PathName)" -match 'goodbyedpi|zapret|winws|byedpi|ciadpi|splitwire|CloudflareWARP|Speedify|Proton ?VPN|Windscribe|WireGuardTunnel|OpenVPN|NordVPN|Surfshark|ExpressVPN|Mullvad|AdGuard' }) {
+foreach ($s in Get-CimInstance Win32_Service | Where-Object { $_.State -eq 'Running' -and "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $tools }) {
   Say "  Durduruldu: $($s.Name)"
   Stop-Service $s.Name -Force
   $script:stopped += $s.Name
@@ -227,6 +268,14 @@ foreach ($s in Get-CimInstance Win32_Service | Where-Object { $_.State -eq 'Runn
 foreach ($d in Get-CimInstance Win32_SystemDriver | Where-Object { $_.State -eq 'Running' -and $_.Name -match 'windivert' }) { Say "  Durduruldu: $($d.Name)"; sc.exe stop $d.Name | Out-Null; $script:stopped += $d.Name }
 Join-Net
 if (Works) { Done 'VPN ya da DPI aracını durdurmak yetti.'; return }
+if (Wait-Portal) { Done 'giriş sunucusu yoğundu, bekleyince cevap verdi.'; return }
+if ($script:last -eq 'portal') {
+  foreach ($n in $script:stopped) { Start-Service $n }
+  Say ''
+  Say 'SORUN LAPTOPUNUZDA GÖRÜNMÜYOR. Ağ ve DNS çalışıyor ama GSB giriş sunucusu cevap vermiyor.'
+  Say 'Kalan adımlar bunu düzeltemeyeceği için atlandı. Biraz sonra tekrar deneyin, devam ederse yurt yönetimine haber verin.'
+  return
+}
 
 Say '4/8 Wi-Fi kartına eklenen sürücüler geçici olarak kapatılıyor'
 $off = @(Get-NetAdapterBinding -Name $wifi | Where-Object { $_.Enabled -and $_.ComponentID -notlike 'ms_*' })
@@ -236,14 +285,20 @@ if (Works) { if ($off.Count) { Keep 'bindings' @($off | ForEach-Object { $_.Comp
 foreach ($b in $off) { Enable-NetAdapterBinding -Name $wifi -ComponentID $b.ComponentID }
 if ($off.Count) { Say '  İşe yaramadı, geri açıldı.'; Start-Sleep 5 }
 
-Say '5/8 Rastgele MAC adresi deneniyor'
+Say '5/8 MAC adresi ayarı değiştiriliyor'
 if (-not $open) { Say '  Bu ağ şifreli olduğu için bu adım atlandı.' }
-elseif ($original -match '<enableRandomization>\s*true') { Say '  Bu ayar zaten açık.' }
 else {
+  # Ayar kapalıysa açar, zaten açıksa gerçek adresi dener
+  $before = if ($original -match '<enableRandomization>\s*true') { 'true' } else { 'false' }
+  $after = if ($before -eq 'true') { 'false' } else { 'true' }
   ipconfig /release "$wifi" | Out-Null
-  if (Import-Net (Set-Random $original 'true')) {
+  if (Import-Net (Set-Random $original $after)) {
     Join-Net
-    if (Works) { Keep 'net' $net; Keep 'mac' 1; Done 'sadece bu ağ için rastgele MAC adresi açmak yetti.'; return }
+    if (Works) {
+      Keep 'net' $net; Keep 'mac' $before
+      if ($after -eq 'true') { Done 'sadece bu ağ için rastgele MAC adresi açmak yetti.' } else { Done 'bu ağ için rastgele MAC adresini kapatmak yetti.' }
+      return
+    }
   }
   Import-Net $original | Out-Null
   Say '  İşe yaramadı, eski ayar geri yüklendi.'
@@ -284,7 +339,7 @@ Say 'Şimdi bilgisayarı yeniden başlatın ve dosyayı bir kez daha çalıştı
 Say 'Yine olmazsa:'
 switch ($script:last) {
   'wifi'   { Say '- Ağa daha yakın bir yerde deneyin ve Wi-Fi listesinde ağın göründüğüne bakın. Uçak modu kapalı olmalı.' }
-  'portal' { Say '- Giriş sunucusu cevap vermiyor. Bu, laptoptan düzelmez. Yurt yönetimine haber verin.' }
+  'portal' { Say '- Giriş sunucusu cevap vermiyor. Biraz sonra tekrar deneyin, devam ederse yurt yönetimine haber verin.' }
   default  { Say '- Laptopu başka bir katta ya da odada deneyin. Orada çalışıyorsa sorun odanızdaki Wi-Fi cihazındadır.' }
 }
 Say '- Aynı ağı telefonunuzdan mobil veri kapalıyken deneyin. Telefonda da açılmıyorsa sorun yurdun ağındadır, yurt yönetimine haber verin.'
