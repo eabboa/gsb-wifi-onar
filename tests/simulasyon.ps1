@@ -44,6 +44,7 @@ $out=Invoke-Expression $src *>&1 | Out-String
 $fails=@()
 function must($ok,$t){if(-not $ok){$script:fails+=$t}}
 $mid=$Q|ConvertTo-Json -Compress
+if($choice -eq '1'){ must ($Q.nrpt -eq '') 'nrpt kaldirilmadi'; must ($Q.proxy -eq 0 -and $Q.pac -eq '') 'proxy kapatilmadi'; must (-not ((Get-Content "$tmp/sr/System32/drivers/etc/hosts") -match 'gsb')) 'hosts temizlenmedi' }
 if($choice -eq '3'){ must ($mid -eq $start) 'teshis ayar degistirdi'; must ($out -match 'Wi-Fi kartı kapalı') 'teshis mesaji yok' }
 elseif($fixAt -eq 'none'){ must ($out -match 'HENÜZ DÜZELMEDİ') 'son mesaj yok'; must $Q.winsock 'winsock yok'; must ($Q.bind -and $Q.band -eq '0' -and $Q.coal -eq '1') 'ise yaramayan ayar geri alinmadi' }
 elseif($fixAt -eq 'portal'){ must ($out -match 'SORUN LAPTOPUNUZDA GÖRÜNMÜYOR') 'portal mesaji yok'; must (-not $Q.winsock) 'gereksiz winsock'; must ($Q.bind) 'gereksiz surucu' }

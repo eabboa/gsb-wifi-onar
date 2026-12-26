@@ -188,7 +188,7 @@ if ($choice -eq '3') {
   $p = Get-ItemProperty $inet
   if ($p.ProxyEnable -eq 1 -or $p.AutoConfigURL) { Say '- Proxy açık.' }
   if (Get-Content $hosts | Where-Object { $_ -match '^\s*[^#\s]\S*\s.*gsb\.gov\.tr' }) { Say '- hosts dosyasında GSB adresi için elle yazılmış satır var.' }
-  if ((Get-BlockingNrpt).Count) { Say '- VPN programından kalmış olabilecek bir DNS kuralı (NRPT) var.' }
+  if (@(Get-BlockingNrpt).Count) { Say '- VPN programından kalmış olabilecek bir DNS kuralı (NRPT) var.' }
   if ("$((Get-NetIPInterface -InterfaceAlias $wifi -AddressFamily IPv4).Dhcp)" -eq 'Disabled') { Say '- IP adresi elle yazılmış.' }
   if ("$((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($card.InterfaceGuid)").NameServer)") { Say '- DNS adresi elle yazılmış.' }
   foreach ($x in Get-CimInstance Win32_Service | Where-Object { $_.State -eq 'Running' -and "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $tools }) { Say "- Çalışan VPN ya da DPI aracı: $($x.Name)" }
@@ -202,11 +202,11 @@ if ($choice -eq '2') {
   if ($save.ContainsKey('net')) { $net = $save['net'] }
   if ($save.ContainsKey('proxyEnable')) { Set-ItemProperty $inet ProxyEnable ([int]$save['proxyEnable']); Say 'Proxy ayarı geri alındı.' }
   if ($save.ContainsKey('proxyScript')) { Set-ItemProperty $inet AutoConfigURL "$($save['proxyScript'])"; Say 'Proxy kurulum betiği geri alındı.' }
-  if ($save.ContainsKey('dns')) { Set-DnsClientServerAddress -InterfaceAlias $wifi -ServerAddresses @($save['dns']); Say 'DNS ayarı geri alındı.' }
-  if ($save.ContainsKey('hosts')) { Add-Content $hosts (@($save['hosts']) -join "`r`n"); Say 'hosts dosyasındaki satırlar geri kondu.' }
-  foreach ($x in @($save['nrpt'])) { if ($x) { Add-DnsClientNrptRule -Namespace @($x.ns -split ',') -NameServers @($x.servers -split ',') | Out-Null; Say 'DNS kuralı (NRPT) geri kondu.' } }
+  if ($save.ContainsKey('dns')) { Set-DnsClientServerAddress -InterfaceAlias $wifi -ServerAddresses @("$($save['dns'])" -split ','); Say 'DNS ayarı geri alındı.' }
+  if ($save.ContainsKey('hosts')) { Add-Content $hosts ("$($save['hosts'])" -split "`n"); Say 'hosts dosyasındaki satırlar geri kondu.' }
+  foreach ($x in @("$($save['nrpt'])" -split ';')) { if ($x) { $ns, $servers = $x -split '\|', 2; Add-DnsClientNrptRule -Namespace @($ns -split ',') -NameServers @($servers -split ',') | Out-Null; Say 'DNS kuralı (NRPT) geri kondu.' } }
   foreach ($k in @($save.Keys | Where-Object { $_ -like 'adv:*' })) { Set-NetAdapterAdvancedProperty -Name $wifi -RegistryKeyword $k.Substring(4) -RegistryValue $save[$k]; Say "Wi-Fi kartı ayarı geri alındı: $($k.Substring(4))" }
-  foreach ($c in @($save['bindings'])) { if ($c) { Enable-NetAdapterBinding -Name $wifi -ComponentID $c; Say "Sürücü geri açıldı: $c" } }
+  foreach ($c in @("$($save['bindings'])" -split ',')) { if ($c) { Enable-NetAdapterBinding -Name $wifi -ComponentID $c; Say "Sürücü geri açıldı: $c" } }
   if ($save.ContainsKey('mac')) { $x = Export-Net; if ($x -and (Import-Net (Set-Random $x "$($save['mac'])"))) { Say 'MAC adresi ayarı geri alındı.' } }
   Remove-Item $saveFile
   Say 'Geri alma bitti. Durdurulan VPN ve DPI araçları için bilgisayarı yeniden başlatın.'
@@ -219,7 +219,7 @@ if (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Where-Object { $_.InterfaceAli
 Say '1/8 Temel ayarlar kontrol ediliyor'
 $lines = @(Get-Content $hosts | Where-Object { $_ -match '^\s*[^#\s]\S*\s.*gsb\.gov\.tr' })
 if ($lines.Count) {
-  Keep 'hosts' $lines
+  Keep 'hosts' ($lines -join "`n")
   $rest = @(Get-Content $hosts | Where-Object { $lines -notcontains $_ })
   Set-Content $hosts $rest
   Say '  hosts dosyasında GSB adresi için elle yazılmış satır vardı, kaldırıldı.'
@@ -227,9 +227,9 @@ if ($lines.Count) {
 $px = Get-ItemProperty $inet
 if ($px.ProxyEnable -eq 1) { Keep 'proxyEnable' 1; Set-ItemProperty $inet ProxyEnable 0; Say "  Proxy açıktı, kapatıldı: $($px.ProxyServer)" }
 if ($px.AutoConfigURL) { Keep 'proxyScript' $px.AutoConfigURL; Remove-ItemProperty $inet AutoConfigURL; Say '  Proxy kurulum betiği vardı, kapatıldı.' }
-$nrpt = Get-BlockingNrpt
+$nrpt = @(Get-BlockingNrpt)
 if ($nrpt.Count) {
-  Keep 'nrpt' @($nrpt | ForEach-Object { @{ ns = "$(@($_.Namespace) -join ',')"; servers = "$(@($_.NameServers) -join ',')" } })
+  Keep 'nrpt' (@($nrpt | ForEach-Object { "$(@($_.Namespace) -join ',')|$(@($_.NameServers) -join ',')" }) -join ';')
   foreach ($x in $nrpt) { Remove-DnsClientNrptRule -Name $x.Name -Force }
   Say '  VPN programından kalmış olabilecek DNS kuralı (NRPT) kaldırıldı.'
 }
@@ -251,7 +251,7 @@ if ("$((Get-NetIPInterface -InterfaceAlias $wifi -AddressFamily IPv4).Dhcp)" -eq
 }
 $guid = (Get-NetAdapter -Name $wifi).InterfaceGuid
 $manual = "$((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid").NameServer)"
-if ($manual) { Keep 'dns' @($manual -split '[,\s]+' | Where-Object { $_ }); Say "  Elle yazılmış DNS vardı: $manual" }
+if ($manual) { Keep 'dns' (@($manual -split '[,\s]+' | Where-Object { $_ }) -join ','); Say "  Elle yazılmış DNS vardı: $manual" }
 Set-DnsClientServerAddress -InterfaceAlias $wifi -ResetServerAddresses
 ipconfig /release "$wifi" | Out-Null
 Join-Net
@@ -281,7 +281,7 @@ Say '4/8 Wi-Fi kartına eklenen sürücüler geçici olarak kapatılıyor'
 $off = @(Get-NetAdapterBinding -Name $wifi | Where-Object { $_.Enabled -and $_.ComponentID -notlike 'ms_*' })
 foreach ($b in $off) { Say "  Kapatıldı: $($b.DisplayName)"; Disable-NetAdapterBinding -Name $wifi -ComponentID $b.ComponentID }
 Restart-Wifi
-if (Works) { if ($off.Count) { Keep 'bindings' @($off | ForEach-Object { $_.ComponentID }) }; Done 'Wi-Fi kartını yeniden başlatmak ve ek sürücüleri kapatmak yetti.'; return }
+if (Works) { if ($off.Count) { Keep 'bindings' (@($off | ForEach-Object { $_.ComponentID }) -join ',') }; Done 'Wi-Fi kartını yeniden başlatmak ve ek sürücüleri kapatmak yetti.'; return }
 foreach ($b in $off) { Enable-NetAdapterBinding -Name $wifi -ComponentID $b.ComponentID }
 if ($off.Count) { Say '  İşe yaramadı, geri açıldı.'; Start-Sleep 5 }
 
