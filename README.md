@@ -2,6 +2,15 @@
 
 Yurtta GSBWIFI ağına bağlanıyorsunuz ama `wifi.gsb.gov.tr` açılmıyorsa ya da tarayıcı DNS hatası veriyorsa bu script'i deneyebilirsiniz. Windows 10 ve 11 için yazıldı.
 
+## Hangi sorunlar için
+
+- GSB WiFi bağlanıyor ama internet yok
+- KYK WiFi giriş ekranı gelmiyor
+- `wifi.gsb.gov.tr` açılmıyor, "Bu siteye ulaşılamıyor" yazıyor
+- `DNS_PROBE_FINISHED_NXDOMAIN`, `DNS_PROBE_FINISHED_NO_INTERNET` ya da "DNS adresi bulunamadı" hatası
+- KYK yurt interneti telefonda çalışıyor, laptopta çalışmıyor
+- GoodbyeDPI, zapret, WARP ya da VPN kurduktan sonra GSB WiFi açılmıyor
+
 ## Nasıl kullanılır
 
 1. [GSB-WiFi-Onar.bat](https://github.com/eabboa/gsb-wifi-onar/raw/main/GSB-WiFi-Onar.bat) dosyasını indirin. Yurt interneti açılmadığı için indirirken telefonunuzun internetini kullanabilirsiniz.
