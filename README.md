@@ -20,24 +20,37 @@ Yurtta GSBWIFI ağına bağlanıyorsunuz ama `wifi.gsb.gov.tr` açılmıyorsa ya
 
 ## Ne yapıyor
 
-Sırayla şunları dener ve sorun düzelince durur:
+Önce bağlantının nerede koptuğuna bakar: Wi-Fi, IP adresi, gateway, DNS ya da giriş sayfası. Sonra şunları sırayla dener ve sorun düzelince durur:
 
-1. Ağa yeniden bağlanır.
-2. Wi-Fi'ın DNS ayarını otomatiğe alır. Önceki DNS adresini rapora yazar.
+1. Kapalı Wi-Fi kartını ve Windows servislerini açar. Kayıtlı ağ yoksa ekler. Proxy'yi ve hosts dosyasındaki GSB satırlarını kaldırır.
+2. Elle yazılmış IP ve DNS ayarını otomatiğe alır.
 3. VPN'leri ve GoodbyeDPI, zapret gibi araçları geçici olarak durdurur.
-4. Sadece bu ağ için Windows'un rastgele MAC adresi ayarını açar. İşe yaramazsa eski haline döndürür.
+4. VMware, VirtualBox ve Npcap gibi programların Wi-Fi kartına eklediği sürücüleri kapatır, kartı yeniden başlatır.
+5. Sadece bu ağ için rastgele MAC adresi açar.
+6. Wi-Fi bandını değiştirir (2.4 GHz ya da 5 GHz).
+7. Wi-Fi kartının güç tasarrufu özelliklerini kapatır.
+8. Hiçbiri olmazsa Winsock'u sıfırlar ve bilgisayarı yeniden başlatmanızı ister.
 
-Yaptıklarını masaüstündeki `gsbwifi-rapor.txt` dosyasına yazar.
+4, 5, 6 ve 7. adımlar işe yaramazsa eski haline döner. Bu sırada Wi-Fi birkaç kez kopar. En fazla 5-6 dakika sürer.
+
+Yaptıklarını masaüstündeki `gsbwifi-rapor.txt` dosyasına yazar. Raporda önceki proxy, IP ve DNS adresleriniz olabilir, paylaşmadan önce bakın.
 
 ## Geri alma
 
-- Rastgele MAC adresini kapatmak için dosyayı tekrar açıp `2` yazın.
+- Dosyayı tekrar açıp `2` yazın. Proxy, DNS, hosts, MAC adresi ve Wi-Fi kartı ayarları eski haline döner.
 - Durdurulan VPN'ler ve araçlar için bilgisayarı yeniden başlatın. Kendiliğinden açılmayanları elle açabilirsiniz.
+- Elle yazılmış IP adresi ve Winsock sıfırlaması otomatik geri alınmaz. Eski IP adresi raporda yazar.
+
+## Neyi çözemez
+
+- Yurdun ağı ya da giriş sunucusu çalışmıyorsa. Telefonunuzda da açılmıyorsa sorun büyük ihtimalle budur, yurt yönetimine haber verin.
+- Kotanız dolduysa, hesabınız kapalıysa ya da başka bir cihazda oturumunuz açıksa.
+- Wi-Fi kartı bozuksa ya da sürücüsü yoksa.
+- Tarayıcıdaki "Güvenli DNS kullan" ayarını değiştirmez. Sayfa sadece tarayıcıda açılmıyorsa onu elle kapatın.
 
 ## Bilmeniz gerekenler
 
 - Resmi bir araç değildir, GSB ile ilgisi yoktur.
-- Şifre istemez ve veri toplamaz. Kodun tamamı `.bat` dosyasının içindedir, çalıştırmadan önce okuyabilirsiniz.
-- Benim laptopumda bu sorunu script'in ilk hali çözdü. Bu sürüm sahte ağ komutlarıyla test edildi, her laptopta işe yarayacağının garantisi yoktur.
-- Telefonunuzda da giriş sayfası açılmıyorsa sorun yurdun ağındadır. Yurt yönetimine haber verin.
+- Şifre istemez ve veri toplamaz. İnternetin çalışıp çalışmadığını anlamak için sadece Microsoft'un test adresine bakar. Kodun tamamı `.bat` dosyasının içindedir, çalıştırmadan önce okuyabilirsiniz.
+- Benim laptopumda sorunu ilk sürümdeki rastgele MAC adresi adımı çözdü. Bu sürüm sahte ağ komutlarıyla test edildi, her laptopta işe yarayacağının garantisi yoktur.
 - Kod yapay zeka yardımıyla yazıldı.

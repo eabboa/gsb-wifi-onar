@@ -10,42 +10,109 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Expression ([IO.F
 pause
 exit /b
 #>
-# GSB WiFi onarma aracı
-# Şifre istemez, internete hiçbir veri yollamaz. Kodun tamamı bu dosyadadır.
+# GSB WiFi onarma aracı, sürüm 2
+# Şifre istemez, veri toplamaz. Sadece bağlantıyı denemek için Microsoft'un test adresine bakar.
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 $site = 'wifi.gsb.gov.tr'
 $log = Join-Path ([Environment]::GetFolderPath('Desktop')) 'gsbwifi-rapor.txt'
-Set-Content $log "GSB WiFi raporu $(Get-Date -Format 'yyyy-MM-dd HH:mm')" -Encoding UTF8
+$store = Join-Path $env:ProgramData 'GSB-WiFi-Onar'
+$saveFile = Join-Path $store 'yedek.json'
+$hosts = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+$inet = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+Set-Content $log "GSB WiFi raporu, sürüm 2, $(Get-Date -Format 'yyyy-MM-dd HH:mm')" -Encoding UTF8
 function Say($t) { Write-Host $t; Add-Content $log $t -Encoding UTF8 }
 
+# ---------- Yedek ----------
+$save = @{}
+if (Test-Path $saveFile) { (Get-Content $saveFile -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $save[$_.Name] = $_.Value } }
+function Keep($key, $value) {
+  if ($save.ContainsKey($key)) { return }
+  $save[$key] = $value
+  New-Item $store -ItemType Directory -Force | Out-Null
+  $save | ConvertTo-Json -Depth 5 | Set-Content $saveFile -Encoding UTF8
+}
+
+# ---------- Ağ ----------
 function Get-Ssid {
   $m = netsh wlan show interfaces | Select-String '^\s*SSID\s*:\s*(.+)$' | Select-Object -First 1
-  if ($m) { $m.Matches[0].Groups[1].Value.Trim() }
+  if ($m) { return $m.Matches[0].Groups[1].Value.Trim() }
+  # Windows 11, konum izni kapalıyken netsh ile ağ adını göstermez
+  $p = Get-NetConnectionProfile -InterfaceAlias $wifi | Select-Object -First 1
+  if ($p) { return ($p.Name -replace '\s\d+$', '') }
+}
+function Get-WifiIp {
+  (Get-NetIPAddress -InterfaceAlias $wifi -AddressFamily IPv4 | Where-Object { $_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress
 }
 function Join-Net {
   netsh wlan disconnect | Out-Null
   Start-Sleep 3
   netsh wlan connect name="$net" ssid="$net" | Out-Null
-  foreach ($i in 1..25) {
-    Start-Sleep 1
-    if (Get-NetIPAddress -InterfaceAlias $wifi -AddressFamily IPv4 | Where-Object { $_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*' }) { break }
-  }
+  foreach ($i in 1..20) { Start-Sleep 1; if (Get-WifiIp) { break } }
   Start-Sleep 3
   Clear-DnsClientCache
 }
-function Works {
+function Restart-Wifi {
+  Restart-NetAdapter -Name $wifi
+  Start-Sleep 8
+  Join-Net
+}
+function PortOpen($ip) {
+  foreach ($p in 443, 80) {
+    $c = New-Object Net.Sockets.TcpClient
+    try { if ($c.ConnectAsync($ip, $p).Wait(3000) -and $c.Connected) { return $true } } catch {} finally { $c.Close() }
+  }
+  return $false
+}
+function HasInternet {
+  $r = Invoke-WebRequest 'http://www.msftconnecttest.com/connecttest.txt' -UseBasicParsing -TimeoutSec 5
+  return ("$($r.Content)" -eq 'Microsoft Connect Test')
+}
+# Bağlantının nerede koptuğunu bulur
+function Check {
+  if ((Get-Ssid) -ne $net) { return 'wifi' }
+  if (-not (Get-WifiIp)) { return 'ip' }
+  # Başka bir bağlantı (kablo, USB ile telefon) varsa internet testi Wi-Fi'ı göstermez
+  $other = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Where-Object { $_.InterfaceAlias -ne $wifi }
+  if (-not $other -and (HasInternet)) { return 'net' }
   $servers = @((Get-DnsClientServerAddress -InterfaceAlias $wifi -AddressFamily IPv4).ServerAddresses)
   foreach ($i in 1..3) {
     foreach ($s in $servers) {
-      if (Resolve-DnsName -Name $site -Type A -Server $s -DnsOnly -NoHostsFile -QuickTimeout | Where-Object { $_.IPAddress }) { Say '  Sonuç: giriş sayfasının adresi bulundu.'; return $true }
+      $a = Resolve-DnsName -Name $site -Type A -Server $s -DnsOnly -NoHostsFile -QuickTimeout | Where-Object { $_.IPAddress } | Select-Object -First 1
+      if ($a) { if (PortOpen "$($a.IPAddress)") { return 'ok' } else { return 'portal' } }
     }
     Start-Sleep 1
   }
-  Say '  Sonuç: giriş sayfasının adresi hâlâ bulunamıyor.'
-  return $false
+  $gw = (Get-NetRoute -InterfaceAlias $wifi -DestinationPrefix '0.0.0.0/0' | Select-Object -First 1).NextHop
+  $nb = Get-NetNeighbor -InterfaceAlias $wifi -IPAddress $gw | Select-Object -First 1
+  if (-not $nb -or "$($nb.LinkLayerAddress)" -match '^(00-?){6}$|^$') { return 'arp' }
+  return 'dns'
 }
+$why = @{
+  wifi   = 'Wi-Fi ağına bağlanılamıyor.'
+  ip     = 'Ağa bağlanıldı ama ağ bir IP adresi vermedi.'
+  arp    = 'IP adresi alındı ama gateway cevap vermiyor.'
+  dns    = 'Gateway cevap veriyor ama DNS sunucusu giriş sayfasını bulamıyor.'
+  portal = 'Giriş sayfasının adresi bulundu ama sayfa cevap vermiyor.'
+  ok     = 'Giriş sayfası cevap veriyor.'
+  net    = 'İnternet çalışıyor.'
+}
+function Works {
+  $script:last = Check
+  Say "  Durum: $($why[$script:last])"
+  return ($script:last -eq 'ok' -or $script:last -eq 'net')
+}
+function Done($what) {
+  Say ''
+  Say "DÜZELDİ: $what"
+  if ($script:stopped) { Say 'Durdurulan VPN ve DPI araçları girişi bozmasın diye kapalı bırakıldı. Bilgisayar yeniden başlayınca açılabilirler.' }
+  if ($script:last -eq 'net') { Say 'İnternetiniz çalışıyor, yeniden giriş yapmanıza gerek yok.' }
+  else { Say 'Giriş sayfası açılıyor. Kendi hesabınızla giriş yapın.'; Start-Process "http://$site" }
+  Say 'Yapılan değişiklikleri geri almak için dosyayı tekrar açıp 2 yazın.'
+}
+
+# ---------- Kayıtlı ağ ayarı ----------
 function Export-Net {
   $dir = Join-Path ([IO.Path]::GetTempPath()) 'gsb-profil'
   Remove-Item $dir -Recurse -Force
@@ -69,89 +136,157 @@ function Set-Random($xml, $value) {
   }
   return $xml.Replace('</WLANProfile>', "<MacRandomization xmlns=`"http://www.microsoft.com/networking/WLAN/profile/v3`"><enableRandomization>$value</enableRandomization></MacRandomization></WLANProfile>")
 }
-function Done($what) {
-  Say ''
-  Say "DÜZELDİ: $what"
-  Say 'Giriş sayfası açılıyor. Kendi hesabınızla giriş yapın.'
-  Start-Process "http://$site"
+function New-OpenProfile {
+  "<?xml version=`"1.0`"?><WLANProfile xmlns=`"http://www.microsoft.com/networking/WLAN/profile/v1`"><name>$net</name><SSIDConfig><SSID><name>$net</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>manual</connectionMode><MSM><security><authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption></security></MSM></WLANProfile>"
 }
 
+# ---------- Menü ----------
 Write-Host ''
 Write-Host 'GSB WiFi ONARMA ARACI (resmi değildir, GSB ile ilgisi yoktur)'
 Write-Host ''
-Write-Host '1 = Onar. Sırayla şunları dener ve düzelince durur:'
-Write-Host '    - DNS ayarını otomatiğe alır'
-Write-Host '    - VPN ve GoodbyeDPI gibi araçları geçici olarak durdurur'
-Write-Host '    - Sadece GSB ağı için rastgele MAC adresi açar'
-Write-Host '2 = Rastgele MAC adresini geri kapat'
+Write-Host '1 = Onar. Bağlantının nerede koptuğuna bakar, çözümleri sırayla dener ve düzelince durur.'
+Write-Host '    Proxy, DNS, IP, VPN, DPI araçları, Wi-Fi sürücü ayarları ve MAC adresi değişebilir.'
+Write-Host '    Bu sırada Wi-Fi birkaç kez kopar. En fazla 5-6 dakika sürer.'
+Write-Host '2 = Bu aracın değiştirdiği ayarları geri al'
 Write-Host 'Başka bir tuş = Hiçbir şey yapmadan çık'
 Write-Host ''
 $choice = "$(Read-Host 'Seçiminiz')".Trim()
 if ($choice -ne '1' -and $choice -ne '2') { Write-Host 'Hiçbir şey değiştirilmedi.'; return }
 
-$wifi = (Get-NetAdapter -Physical | Where-Object { $_.NdisPhysicalMedium -eq 9 -or $_.Name -eq 'Wi-Fi' } | Select-Object -First 1).Name
-if (-not $wifi) { Say 'Wi-Fi kartı bulunamadı.'; return }
+foreach ($s in 'WlanSvc', 'Dhcp', 'Dnscache') { if ((Get-Service $s).Status -ne 'Running') { Say "Kapalı olan Windows servisi başlatıldı: $s"; Start-Service $s } }
+$card = Get-NetAdapter -Physical | Where-Object { $_.NdisPhysicalMedium -eq 9 -or $_.Name -eq 'Wi-Fi' } | Select-Object -First 1
+if (-not $card) { Say 'Wi-Fi kartı bulunamadı. Sürücüsü silinmiş ya da kart kapatılmış olabilir. Laptop üreticisinin sitesinden Wi-Fi sürücüsünü kurun.'; return }
+$wifi = $card.Name
+if ($card.Status -eq 'Disabled') { Say 'Wi-Fi kartı kapalıydı, açıldı.'; Enable-NetAdapter -Name $wifi -Confirm:$false; Start-Sleep 8 }
 $net = Get-Ssid
 if ("$net" -notmatch 'GSB|KYK') { $net = 'GSBWIFI' }
-$original = Export-Net
-if (-not $original) { Say "Bilgisayarda kayıtlı bir $net ağı yok. Önce Wi-Fi listesinden yurt ağına bağlanın, sonra bu dosyayı tekrar açın."; return }
-$open = $original -match '<authentication>open</authentication>'
+$script:stopped = @()
 
+# ---------- Geri alma ----------
 if ($choice -eq '2') {
-  if (-not $open) { Say 'Bu ağ şifreli olduğu için kayıtlı ayarına dokunulmadı.'; return }
-  if (Import-Net (Set-Random $original 'false')) { Join-Net; Say "$net için rastgele MAC adresi kapatıldı." }
-  else { Import-Net $original | Out-Null; Say 'Ayar değiştirilemedi, eski hali geri yüklendi.' }
+  if (-not $save.Count) { Say 'Geri alınacak bir değişiklik yok.'; return }
+  if ($save.ContainsKey('net')) { $net = $save['net'] }
+  if ($save.ContainsKey('proxyEnable')) { Set-ItemProperty $inet ProxyEnable ([int]$save['proxyEnable']); Say 'Proxy ayarı geri alındı.' }
+  if ($save.ContainsKey('proxyScript')) { Set-ItemProperty $inet AutoConfigURL "$($save['proxyScript'])"; Say 'Proxy kurulum betiği geri alındı.' }
+  if ($save.ContainsKey('dns')) { Set-DnsClientServerAddress -InterfaceAlias $wifi -ServerAddresses @($save['dns']); Say 'DNS ayarı geri alındı.' }
+  if ($save.ContainsKey('hosts')) { Add-Content $hosts (@($save['hosts']) -join "`r`n"); Say 'hosts dosyasındaki satırlar geri kondu.' }
+  foreach ($k in @($save.Keys | Where-Object { $_ -like 'adv:*' })) { Set-NetAdapterAdvancedProperty -Name $wifi -RegistryKeyword $k.Substring(4) -RegistryValue $save[$k]; Say "Wi-Fi kartı ayarı geri alındı: $($k.Substring(4))" }
+  foreach ($c in @($save['bindings'])) { if ($c) { Enable-NetAdapterBinding -Name $wifi -ComponentID $c; Say "Sürücü geri açıldı: $c" } }
+  if ($save.ContainsKey('mac')) { $x = Export-Net; if ($x -and (Import-Net (Set-Random $x 'false'))) { Say 'Rastgele MAC adresi kapatıldı.' } }
+  Remove-Item $saveFile
+  Say 'Geri alma bitti. Durdurulan VPN ve DPI araçları için bilgisayarı yeniden başlatın.'
   return
 }
 
+# ---------- Onarma ----------
 Say "Ağ: $net"
-Say '1/4 Yeniden bağlanılıyor'
+if (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Where-Object { $_.InterfaceAlias -ne $wifi }) { Say 'Not: Wi-Fi dışında bir bağlantı daha var. Kabloyu ya da USB ile bağlı telefonu çıkarırsanız sonuç daha doğru olur.' }
+Say '1/8 Temel ayarlar kontrol ediliyor'
+$lines = @(Get-Content $hosts | Where-Object { $_ -match '^\s*[^#\s]\S*\s.*gsb\.gov\.tr' })
+if ($lines.Count) {
+  Keep 'hosts' $lines
+  $rest = @(Get-Content $hosts | Where-Object { $lines -notcontains $_ })
+  Set-Content $hosts $rest
+  Say '  hosts dosyasında GSB adresi için elle yazılmış satır vardı, kaldırıldı.'
+}
+$px = Get-ItemProperty $inet
+if ($px.ProxyEnable -eq 1) { Keep 'proxyEnable' 1; Set-ItemProperty $inet ProxyEnable 0; Say "  Proxy açıktı, kapatıldı: $($px.ProxyServer)" }
+if ($px.AutoConfigURL) { Keep 'proxyScript' $px.AutoConfigURL; Remove-ItemProperty $inet AutoConfigURL; Say '  Proxy kurulum betiği vardı, kapatıldı.' }
+$original = Export-Net
+if (-not $original) {
+  Say "  Bilgisayarda kayıtlı $net ağı yoktu, eklendi."
+  Import-Net (New-OpenProfile) | Out-Null
+  $original = Export-Net
+}
+$open = $original -match '<authentication>open</authentication>'
 Join-Net
-if ((Get-Ssid) -ne $net) { Say "$net ağına bağlanılamadı. Ağa yakın bir yerde tekrar deneyin."; return }
-if (Works) { Done 'ağa yeniden bağlanmak yetti.'; return }
+if (Works) { Done 'temel ayarlar ve yeniden bağlanmak yetti.'; return }
 
-Say '2/4 DNS ayarı otomatiğe alınıyor'
-$old = @((Get-DnsClientServerAddress -InterfaceAlias $wifi -AddressFamily IPv4).ServerAddresses) -join ', '
-Say "  Önceki DNS: $old"
+Say '2/8 IP ve DNS otomatiğe alınıyor'
+if ("$((Get-NetIPInterface -InterfaceAlias $wifi -AddressFamily IPv4).Dhcp)" -eq 'Disabled') {
+  Say "  Elle yazılmış IP vardı, otomatiğe alındı: $(Get-WifiIp)"
+  Remove-NetRoute -InterfaceAlias $wifi -DestinationPrefix '0.0.0.0/0' -Confirm:$false
+  Set-NetIPInterface -InterfaceAlias $wifi -AddressFamily IPv4 -Dhcp Enabled
+}
+$guid = (Get-NetAdapter -Name $wifi).InterfaceGuid
+$manual = "$((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid").NameServer)"
+if ($manual) { Keep 'dns' @($manual -split '[,\s]+' | Where-Object { $_ }); Say "  Elle yazılmış DNS vardı: $manual" }
 Set-DnsClientServerAddress -InterfaceAlias $wifi -ResetServerAddresses
+ipconfig /release "$wifi" | Out-Null
 Join-Net
-if (Works) { Done 'DNS ayarını otomatiğe almak yetti.'; return }
+ipconfig /renew "$wifi" | Out-Null
+if (Works) { Done 'IP ve DNS ayarını otomatiğe almak yetti.'; return }
 
-Say '3/4 VPN ve DPI araçları geçici olarak durduruluyor'
+Say '3/8 VPN ve DPI araçları geçici olarak durduruluyor'
 foreach ($p in Get-Process goodbyedpi, winws, winws2, ciadpi) { Say "  Kapatıldı: $($p.Name)"; Stop-Process -Id $p.Id -Force }
-$stopped = @()
-foreach ($s in Get-CimInstance Win32_Service | Where-Object { $_.State -eq 'Running' -and "$($_.Name) $($_.DisplayName) $($_.PathName)" -match 'goodbyedpi|zapret|winws|byedpi|ciadpi|splitwire|CloudflareWARP|Speedify|Proton ?VPN|Windscribe|WireGuardTunnel|OpenVPN|NordVPN|Surfshark|ExpressVPN|Mullvad' }) {
+foreach ($s in Get-CimInstance Win32_Service | Where-Object { $_.State -eq 'Running' -and "$($_.Name) $($_.DisplayName) $($_.PathName)" -match 'goodbyedpi|zapret|winws|byedpi|ciadpi|splitwire|CloudflareWARP|Speedify|Proton ?VPN|Windscribe|WireGuardTunnel|OpenVPN|NordVPN|Surfshark|ExpressVPN|Mullvad|AdGuard' }) {
   Say "  Durduruldu: $($s.Name)"
   Stop-Service $s.Name -Force
-  $stopped += $s.Name
+  $script:stopped += $s.Name
 }
-foreach ($d in Get-CimInstance Win32_SystemDriver | Where-Object { $_.State -eq 'Running' -and $_.Name -match 'windivert' }) { Say "  Durduruldu: $($d.Name)"; sc.exe stop $d.Name | Out-Null }
+foreach ($d in Get-CimInstance Win32_SystemDriver | Where-Object { $_.State -eq 'Running' -and $_.Name -match 'windivert' }) { Say "  Durduruldu: $($d.Name)"; sc.exe stop $d.Name | Out-Null; $script:stopped += $d.Name }
 Join-Net
-if (Works) { Done 'VPN ya da DPI aracını durdurmak yetti. Bu araçlar bilgisayar yeniden başlayınca geri açılabilir.'; return }
+if (Works) { Done 'VPN ya da DPI aracını durdurmak yetti.'; return }
 
-Say '4/4 Rastgele MAC adresi açılıyor'
-if (-not $open) {
-  Say '  Bu ağ şifreli olduğu için bu adım atlandı.'
-} elseif ($original -match '<enableRandomization>\s*true') {
-  Say '  Bu ayar zaten açık.'
-} else {
+Say '4/8 Wi-Fi kartına eklenen sürücüler geçici olarak kapatılıyor'
+$off = @(Get-NetAdapterBinding -Name $wifi | Where-Object { $_.Enabled -and $_.ComponentID -notlike 'ms_*' })
+foreach ($b in $off) { Say "  Kapatıldı: $($b.DisplayName)"; Disable-NetAdapterBinding -Name $wifi -ComponentID $b.ComponentID }
+Restart-Wifi
+if (Works) { if ($off.Count) { Keep 'bindings' @($off | ForEach-Object { $_.ComponentID }) }; Done 'Wi-Fi kartını yeniden başlatmak ve ek sürücüleri kapatmak yetti.'; return }
+foreach ($b in $off) { Enable-NetAdapterBinding -Name $wifi -ComponentID $b.ComponentID }
+if ($off.Count) { Say '  İşe yaramadı, geri açıldı.'; Start-Sleep 5 }
+
+Say '5/8 Rastgele MAC adresi deneniyor'
+if (-not $open) { Say '  Bu ağ şifreli olduğu için bu adım atlandı.' }
+elseif ($original -match '<enableRandomization>\s*true') { Say '  Bu ayar zaten açık.' }
+else {
   ipconfig /release "$wifi" | Out-Null
   if (Import-Net (Set-Random $original 'true')) {
     Join-Net
-    if (Works) {
-      if ($stopped) { Say '  Durdurulan araçlar, girişi bozmasın diye kapalı bırakıldı. Bilgisayar yeniden başlayınca açılabilirler.' }
-      Done 'rastgele MAC adresi açmak yetti. Geri kapatmak için dosyayı tekrar açıp 2 yazın.'
-      return
-    }
+    if (Works) { Keep 'net' $net; Keep 'mac' 1; Done 'sadece bu ağ için rastgele MAC adresi açmak yetti.'; return }
   }
   Import-Net $original | Out-Null
   Say '  İşe yaramadı, eski ayar geri yüklendi.'
-  Join-Net
 }
 
-foreach ($n in $stopped) { Start-Service $n }
+Say '6/8 Wi-Fi bandı değiştiriliyor'
+$band = Get-NetAdapterAdvancedProperty -Name $wifi | Where-Object { $_.RegistryKeyword -match 'PreferredBand|RoamingPreferredBandType' -or $_.DisplayName -match '^Preferred Band$|Tercih edilen bant' } | Select-Object -First 1
+if ($band) {
+  $was = @($band.RegistryValue)[0]
+  foreach ($v in @($band.ValidRegistryValues | Where-Object { "$_" -ne "$was" })) {
+    Set-NetAdapterAdvancedProperty -Name $wifi -RegistryKeyword $band.RegistryKeyword -RegistryValue $v
+    Start-Sleep 8
+    Join-Net
+    if (Works) { Keep "adv:$($band.RegistryKeyword)" $was; Done 'Wi-Fi bandını değiştirmek yetti.'; return }
+  }
+  Set-NetAdapterAdvancedProperty -Name $wifi -RegistryKeyword $band.RegistryKeyword -RegistryValue $was
+  Say '  İşe yaramadı, eski ayar geri yüklendi.'
+  Start-Sleep 5
+} else { Say '  Bu kartta bant ayarı yok.' }
+
+Say '7/8 Wi-Fi kartının güç tasarrufu özellikleri kapatılıyor'
+$adv = @(Get-NetAdapterAdvancedProperty -Name $wifi | Where-Object { $_.RegistryKeyword -in '*PacketCoalescing', '*PMARPOffload', '*PMNSOffload' -and "$(@($_.RegistryValue)[0])" -ne '0' })
+if ($adv.Count) {
+  foreach ($p in $adv) { Set-NetAdapterAdvancedProperty -Name $wifi -RegistryKeyword $p.RegistryKeyword -RegistryValue 0 -NoRestart }
+  Restart-Wifi
+  if (Works) { foreach ($p in $adv) { Keep "adv:$($p.RegistryKeyword)" @($p.RegistryValue)[0] }; Done 'Wi-Fi kartının güç tasarrufu özelliklerini kapatmak yetti.'; return }
+  foreach ($p in $adv) { Set-NetAdapterAdvancedProperty -Name $wifi -RegistryKeyword $p.RegistryKeyword -RegistryValue @($p.RegistryValue)[0] -NoRestart }
+  Restart-NetAdapter -Name $wifi
+  Say '  İşe yaramadı, eski ayarlar geri yüklendi.'
+} else { Say '  Kapatılacak bir özellik yok.' }
+
+Say '8/8 Windows ağ bileşeni (Winsock) sıfırlanıyor'
+netsh winsock reset | Out-Null
+foreach ($n in $script:stopped) { Start-Service $n }
 Say ''
-Say 'DÜZELMEDİ. Sırayla şunlar denenebilir:'
-Say '- Tarayıcıdaki "Güvenli DNS kullan" ayarını kapatın.'
-Say '- Aynı ağı telefonunuzdan deneyin. Telefonda da açılmıyorsa sorun yurdun ağındadır, yurt yönetimine haber verin.'
-Say '- Bilgisayarı yeniden başlatıp dosyayı bir kez daha çalıştırın.'
+Say "HENÜZ DÜZELMEDİ. Son durum: $($why[$script:last])"
+Say 'Şimdi bilgisayarı yeniden başlatın ve dosyayı bir kez daha çalıştırın. Winsock sıfırlaması ancak o zaman etkili olur.'
+Say 'Yine olmazsa:'
+switch ($script:last) {
+  'wifi'   { Say '- Ağa daha yakın bir yerde deneyin ve Wi-Fi listesinde ağın göründüğüne bakın. Uçak modu kapalı olmalı.' }
+  'portal' { Say '- Giriş sunucusu cevap vermiyor. Bu, laptoptan düzelmez. Yurt yönetimine haber verin.' }
+  default  { Say '- Laptopu başka bir katta ya da odada deneyin. Orada çalışıyorsa sorun odanızdaki Wi-Fi cihazındadır.' }
+}
+Say '- Aynı ağı telefonunuzdan mobil veri kapalıyken deneyin. Telefonda da açılmıyorsa sorun yurdun ağındadır, yurt yönetimine haber verin.'
+Say '- Sayfa sadece tarayıcıda açılmıyorsa tarayıcıdaki "Güvenli DNS kullan" ayarını kapatın ve bilgisayarın saatini kontrol edin.'
+Say '- Kota dolduysa ya da başka bir cihazda oturumunuz açıksa bu araç yardımcı olmaz.'
